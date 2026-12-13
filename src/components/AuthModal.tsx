@@ -136,7 +136,7 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
           aria-label="Cerrar acceso"
           className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center border border-accent/30 bg-sponsor text-xl text-accent transition-colors hover:bg-accent hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         >
-          ×
+          
         </button>
         <p className="font-mono text-xs uppercase tracking-[0.25em] text-accent">
           DeepInTheFlower / Tu espacio

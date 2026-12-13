@@ -1,6 +1,6 @@
-// Página del Carrito. Renderiza los artículos reales cargados desde Supabase
-// y permite añadir unidades, quitar unidades y vaciar la cesta.
-
+import { useState } from 'react'
+import { PayPalScriptProvider, PayPalButtons } from '@paypal/react-paypal-js'
+import { supabase } from '../supabase'
 import type { ProductoTienda } from '../types/database'
 
 type CarritoProps = {
@@ -13,10 +13,18 @@ type CarritoProps = {
   onNavigate: (page: string) => void
 }
 
+type OrderSuccess = {
+  transactionId: string
+  totalFormatted: string
+  payerName: string
+}
+
 const currency = new Intl.NumberFormat('es-ES', {
   style: 'currency',
   currency: 'EUR',
 })
+
+const paypalClientId = import.meta.env.VITE_PAYPAL_CLIENT_ID as string | undefined
 
 export default function Carrito({
   products,
@@ -27,6 +35,10 @@ export default function Carrito({
   onClear,
   onNavigate,
 }: CarritoProps) {
+  const [paymentError, setPaymentError] = useState<string | null>(null)
+  const [processingOrder, setProcessingOrder] = useState(false)
+  const [orderSuccess, setOrderSuccess] = useState<OrderSuccess | null>(null)
+
   const items = products
     .filter(product => cart.includes(product.id))
     .map(product => ({
@@ -38,6 +50,78 @@ export default function Carrito({
     (sum, product) => sum + Math.round(product.priceNumeric * 100) * product.quantity,
     0
   )
+  const subtotalAmount = subtotalCents / 100
+  const totalString = subtotalAmount.toFixed(2)
+
+  async function guardarPedidoEnSupabase(
+    payerName: string,
+    payerEmail: string,
+    shippingAddress?: {
+      address_line_1?: string
+      postal_code?: string
+      admin_area_2?: string
+      admin_area_1?: string
+      country_code?: string
+    }
+  ) {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession()
+
+    const { data: pedido, error: pedidoError } = await supabase
+      .from('pedidos')
+      .insert({
+        usuario_id: session?.user.id ?? null,
+        estado: 'pagado',
+        subtotal: subtotalAmount,
+        envio: 0,
+        total: subtotalAmount,
+        moneda: 'EUR',
+        nombre_destinatario: payerName,
+        email_contacto: payerEmail || session?.user.email || 'cliente@deepintheflower.com',
+        telefono_contacto: 'Sin especificar',
+        direccion: shippingAddress?.address_line_1 || 'Recogida / Envío estándar',
+        codigo_postal: shippingAddress?.postal_code || '08820',
+        ciudad: shippingAddress?.admin_area_2 || 'Barcelona',
+        provincia: shippingAddress?.admin_area_1 || 'Barcelona',
+        pais: shippingAddress?.country_code || 'ES',
+      })
+      .select('id')
+      .single()
+
+    if (pedidoError || !pedido) {
+      console.error('Error guardando el pedido en Supabase:', pedidoError)
+      return
+    }
+
+    const detalles = items.map(item => ({
+      pedido_id: pedido.id,
+      producto_id: item.id,
+      nombre_producto: item.name,
+      cantidad: item.quantity,
+      precio_unitario: item.priceNumeric,
+    }))
+
+    const { error: detallesError } = await supabase
+      .from('detalles_pedido')
+      .insert(detalles)
+
+    if (detallesError) {
+      console.error('Error guardando detalles_pedido:', detallesError)
+    }
+
+    const { error: pagoError } = await supabase.from('pagos').insert({
+      pedido_id: pedido.id,
+      proveedor: 'paypal',
+      importe: subtotalAmount,
+      moneda: 'EUR',
+      estado: 'completado',
+    })
+
+    if (pagoError) {
+      console.error('Error guardando el pago:', pagoError)
+    }
+  }
 
   return (
     <main className="min-h-screen bg-ink text-foreground">
@@ -52,12 +136,44 @@ export default function Carrito({
             </h1>
           </div>
           <p className="max-w-xs text-sm leading-relaxed text-muted-foreground">
-            Un pequeño jardín de cosas que te han gustado. Revísalo antes de seguir explorando.
+            Un pequeño jardín de cosas que te han gustado. Revísalo antes de completar tu pedido.
           </p>
         </div>
       </section>
 
-      {loading ? (
+      {orderSuccess ? (
+        <section className="flex min-h-[480px] flex-col items-center justify-center px-6 py-20 text-center">
+          <span
+            aria-hidden="true"
+            className="font-display text-7xl italic text-primary"
+          >
+            ✓
+          </span>
+          <p className="mt-6 font-mono text-xs uppercase tracking-widest text-primary">
+            Pedido confirmado
+          </p>
+          <h2 className="mt-3 font-display text-4xl md:text-5xl">
+            Gracias por tu compra, {orderSuccess.payerName}.
+          </h2>
+          <p className="mt-4 max-w-md text-muted-foreground">
+            Hemos registrado tu pago de{' '}
+            <span className="text-foreground">{orderSuccess.totalFormatted}</span>{' '}
+            correctamente.
+          </p>
+          <p className="mt-2 font-mono text-xs text-muted-foreground">
+            ID de transacción PayPal: {orderSuccess.transactionId}
+          </p>
+          <button
+            onClick={() => {
+              setOrderSuccess(null)
+              onNavigate('shop')
+            }}
+            className="mt-9 bg-primary px-7 py-4 font-mono text-xs uppercase tracking-widest text-ink transition-colors hover:bg-[#d4ff40] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
+          >
+            Volver a la tienda ↗
+          </button>
+        </section>
+      ) : loading ? (
         <section className="flex min-h-[480px] flex-col items-center justify-center px-6 py-20 text-center">
           <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
             Recuperando tu cesta...
@@ -85,7 +201,7 @@ export default function Carrito({
           </button>
         </section>
       ) : (
-        <section className="grid gap-12 px-6 py-12 md:px-12 lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-16 lg:px-20 lg:py-20">
+        <section className="grid gap-12 px-6 py-12 md:px-12 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-16 lg:px-20 lg:py-20">
           <div>
             <div className="flex items-center justify-between border-b border-border pb-5">
               <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
@@ -145,7 +261,7 @@ export default function Carrito({
                         onClick={() => onAdd(product.id)}
                         disabled={product.quantity >= product.stock}
                         aria-label={`Añadir una unidad de ${product.name}`}
-                        className="px-3 py-2 text-primary transition-colors hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                        className="px-3 py-2 text-primary transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         +
                       </button>
@@ -161,23 +277,101 @@ export default function Carrito({
               ← Seguir comprando
             </button>
           </div>
+
           <aside className="h-fit border border-border bg-card p-6 sm:p-8">
             <p className="font-mono text-xs uppercase tracking-widest text-primary">
               Resumen de la cesta
             </p>
             <div className="mt-8 flex justify-between gap-5 border-b border-border pb-5 text-sm text-muted-foreground">
               <span>Productos ({cart.length})</span>
-              <span>{currency.format(subtotalCents / 100)}</span>
+              <span>{currency.format(subtotalAmount)}</span>
             </div>
             <div className="mt-5 flex items-baseline justify-between gap-4">
-              <span className="font-display text-2xl">Subtotal</span>
+              <span className="font-display text-2xl">Total</span>
               <span className="font-display text-3xl text-primary">
-                {currency.format(subtotalCents / 100)}
+                {currency.format(subtotalAmount)}
               </span>
             </div>
-            <p className="mt-6 border-t border-border pt-5 text-sm leading-relaxed text-muted-foreground">
-              El envío no está incluido. Los pedidos y pagos aún no están habilitados en esta versión de la tienda.
-            </p>
+
+            <div className="mt-8 border-t border-border pt-6">
+              {paypalClientId ? (
+                <PayPalScriptProvider
+                  options={{
+                    clientId: paypalClientId,
+                    currency: 'EUR',
+                    intent: 'capture',
+                  }}
+                >
+                  <PayPalButtons
+                    style={{
+                      layout: 'vertical',
+                      color: 'gold',
+                      shape: 'rect',
+                      label: 'paypal',
+                    }}
+                    disabled={processingOrder}
+                    forceReRender={[totalString]}
+                    createOrder={(_data, actions) => {
+                      setPaymentError(null)
+                      return actions.order.create({
+                        intent: 'CAPTURE',
+                        purchase_units: [
+                          {
+                            description: 'Pedido en Deep In The Flower',
+                            amount: {
+                              currency_code: 'EUR',
+                              value: totalString,
+                            },
+                          },
+                        ],
+                      })
+                    }}
+                    onApprove={async (_data, actions) => {
+                      if (!actions.order) return
+                      setProcessingOrder(true)
+                      try {
+                        const details = await actions.order.capture()
+                        const givenName = details.payer?.name?.given_name ?? ''
+                        const surname = details.payer?.name?.surname ?? ''
+                        const payerName = `${givenName} ${surname}`.trim() || 'Cliente'
+                        const payerEmail = details.payer?.email_address ?? ''
+                        const shippingAddress = details.purchase_units?.[0]?.shipping?.address
+
+                        await guardarPedidoEnSupabase(payerName, payerEmail, shippingAddress)
+
+                        setOrderSuccess({
+                          transactionId: details.id ?? 'CONFIRMED',
+                          totalFormatted: currency.format(subtotalAmount),
+                          payerName,
+                        })
+                        onClear()
+                      } catch (err) {
+                        console.error(err)
+                        setPaymentError('No se pudo completar el pago. Inténtalo de nuevo.')
+                      } finally {
+                        setProcessingOrder(false)
+                      }
+                    }}
+                    onError={err => {
+                      console.error('Error de PayPal:', err)
+                      setPaymentError('Ha ocurrido un error al conectar con PayPal.')
+                    }}
+                  />
+                </PayPalScriptProvider>
+              ) : (
+                <p className="font-mono text-xs text-red-400">
+                  Falta configurar VITE_PAYPAL_CLIENT_ID en las variables de entorno.
+                </p>
+              )}
+
+              {paymentError && (
+                <p className="mt-3 text-xs text-red-400">{paymentError}</p>
+              )}
+
+              <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+                Pago seguro en modo pruebas (PayPal Sandbox). No se realiza ningún cargo real.
+              </p>
+            </div>
           </aside>
         </section>
       )}
